@@ -364,7 +364,8 @@ Discover the tools with `agor_search_tools` and inspect their schemas with
 Import changes repository-wide definitions, including those other branches may
 render later. Keep every intended variant in the replacement and inspect existing
 configuration before changing it. Environment commands use the invoking user's
-**Global** environment variables; collect missing credentials through
+**Global** environment variables, plus their **Repository variables** for this
+repo; collect missing credentials through
 `agor_widgets_request_env_vars`, not YAML or rendered command arguments.
 
 ### Import / export
@@ -424,7 +425,7 @@ At render time the context is assembled in this order (later wins):
 
 > **⚠ `template_overrides` is not a secret store.** It's visible to every user with read access to the repo (admins edit, members read). Use it for **infrastructure identifiers** (IPs, registry hostnames, profile names), **never** for API keys, tokens, or passwords.
 >
-> For secrets, use your user-level environment variables (Settings → Environment Variables, **Global** scope). Environment commands receive the global variables of the user who presses Start/Stop/Nuke/Logs; session-selected variables are not passed to them.
+> For secrets, use your user-level environment variables (Settings → Environment Variables, **Global** scope, or a **Repository variable** when the value differs per repo). Environment commands receive the global and repository variables of the user who presses Start/Stop/Nuke/Logs; session-selected variables are not passed to them.
 
 The import/export parser **refuses** any `template_overrides:` key found in `.agor.yml` and the exporter **always strips** it. This is a defense-in-depth guarantee that values like `host.ip_address: 10.0.1.42` cannot be accidentally committed upstream to a public repo.
 
@@ -587,7 +588,7 @@ Restating the callout from above because it's the single most common mistake:
 - `template_overrides` values are **visible to every user with repo access**.
 - Values get **baked into shell strings** at render time. Anyone who can read the branch snapshot sees them.
 - Use it for IPs, hostnames, registries, profile names. **Not** for API keys, tokens, or passwords.
-- For secrets, use user-level **Global** environment variables. They are injected into the command process of the user who runs the action and never land in a rendered command. Session-selected variables are not available to environment commands.
+- For secrets, use user-level **Global** environment variables, or **Repository variables** for values that differ per repo. They are injected into the command process of the user who runs the action and never land in a rendered command. Session-selected variables are not available to environment commands.
 
 <a id="webhook-only-mode" />
 
@@ -856,7 +857,8 @@ ambiguous shared credential.
   YAML, and `shellQuote` rendered string arguments.
 - **Keep secrets out of configuration.** YAML, template overrides, rendered
   commands, logs, and Start results are not secret stores. Commands receive the
-  invoking user's **Global** environment variables.
+  invoking user's **Global** environment variables and their **Repository
+  variables** for the branch's repo.
 - **Choose the owner.** On shared branches, agree who supplies provider
   credentials and pays for resources. A teammate pressing Stop runs with their
   own credentials, not the original starter's.

@@ -7,13 +7,14 @@ import { users } from '../db/schema';
 import type {
   AgenticToolName,
   GatewayEnvVar,
+  RepoID,
   SessionID,
   StoredAgenticTools,
   UserID,
 } from '../types';
 import { filterEnv } from './env-blocklist';
 import { isAllowedEnvVar } from './env-inheritance';
-import { normalizeStoredEnvMap, type StoredEnvVar } from './env-vars';
+import { normalizeStoredEnvMap, type StoredEnvVar, type StoredRepoEnvVars } from './env-vars';
 
 export {
   ALLOWED_ENV_PREFIXES,
@@ -60,6 +61,12 @@ export interface ResolveUserEnvOptions {
    * branch-level terminals and other contexts that don't run an SDK.
    */
   tool?: AgenticToolName;
+  /**
+   * If set, the user's private vars for this repo (`data.repo_env_vars`) are
+   * merged over their global/session vars. Pass it only for processes that run
+   * on a branch of this repo; omit it everywhere else.
+   */
+  repoId?: RepoID;
 }
 
 /**
@@ -71,7 +78,7 @@ export interface ResolveUserEnvOptions {
  *     `data.agentic_tools[tool]` (e.g. claude-code → ANTHROPIC_API_KEY +
  *     ANTHROPIC_BASE_URL). Other tools' credentials are NEVER merged.
  *
- * Precedence (later wins): tool credentials > user env vars. This matches the
+ * Precedence (later wins): tool credentials > user per-repo vars > user env vars. This matches the
  * UX intent: per-tool config screens are the explicit, "this is the credential
  * I want for this SDK" surface; generic user environment variables have lower
  * precedence. Tenant connections resolve separately at the task boundary.
@@ -90,7 +97,7 @@ export async function resolveUserEnvironment(
   options: ResolveUserEnvOptions = {}
 ): Promise<Record<string, string>> {
   const env: Record<string, string> = {};
-  const { sessionId, tool } = options;
+  const { sessionId, tool, repoId } = options;
 
   try {
     const row = await select(db).from(users).where(eq(users.user_id, userId)).one();
@@ -98,6 +105,7 @@ export async function resolveUserEnvironment(
     if (row) {
       const data = row.data as {
         env_vars?: Record<string, string | StoredEnvVar>;
+        repo_env_vars?: StoredRepoEnvVars;
         agentic_tools?: StoredAgenticTools;
       };
 
@@ -141,7 +149,20 @@ export async function resolveUserEnvironment(
         }
       }
 
-      // 2. Decrypt and merge ONLY this tool's per-SDK credentials (higher precedence).
+      // 2. The user's private vars for this repo override same-named vars above.
+      const repoVars = repoId ? data.repo_env_vars?.[repoId] : undefined;
+      for (const [key, entry] of Object.entries(repoVars ?? {})) {
+        try {
+          const decryptedValue = await decryptApiKeyAsync(entry.value_encrypted);
+          if (decryptedValue && decryptedValue.trim() !== '') {
+            env[key] = decryptedValue;
+          }
+        } catch (err) {
+          console.error(`Failed to decrypt repo env var ${key} for user ${userId}:`, err);
+        }
+      }
+
+      // 3. Decrypt and merge ONLY this tool's per-SDK credentials (higher precedence).
       //    Without `options.tool`, no tool config is merged — this is the fix for the
       //    cross-SDK credential leak: a Codex spawn never sees ANTHROPIC_API_KEY.
       if (tool) {
@@ -260,17 +281,10 @@ export async function createUserProcessEnvironment(
    */
   gatewayEnv?: GatewayEnvVar[],
   /**
-   * If provided, session-scope env vars selected for this session are
-   * included in the user env. Session-scope vars are otherwise excluded.
+   * Which of the user's scoped vars apply: session selections, the repo's
+   * private vars, and one tool's credentials. See {@link ResolveUserEnvOptions}.
    */
-  sessionId?: SessionID,
-  /**
-   * If provided, the user's per-tool credentials for THIS tool are merged
-   * into the environment (e.g. claude-code → ANTHROPIC_*). Other tools'
-   * credentials are NEVER merged. Omit for non-SDK contexts (branch
-   * terminals, generic background jobs).
-   */
-  tool?: AgenticToolName
+  userEnvOptions: ResolveUserEnvOptions = {}
 ): Promise<Record<string, string>> {
   // SECURITY: Start with allowlisted env vars only — never inherit full process.env
   const env = buildAllowlistedEnv();
@@ -317,7 +331,7 @@ export async function createUserProcessEnvironment(
   // When `tool` is set, only THAT tool's per-SDK credentials are folded in;
   // other tools' credentials are excluded (cross-SDK credential isolation).
   if (userId && db) {
-    const userEnv = await resolveUserEnvironment(userId, db, { sessionId, tool });
+    const userEnv = await resolveUserEnvironment(userId, db, userEnvOptions);
     for (const [key, value] of Object.entries(userEnv)) {
       if (value && value.trim() !== '') {
         env[key] = value;

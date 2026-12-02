@@ -153,7 +153,7 @@ The settings panel is split into two surfaces:
 **Profile**
 
 - **General**: display name, avatar, email, role.
-- **Env Vars**: encrypted environment variables, scoped `Global` (eligible for tasks executing as you) or `Session` (eligible only when selected under Session → Settings → Env Vars and the session is owned by the same execution user). Useful for `GITHUB_TOKEN`, `HUBSPOT_API_KEY`, vendor credentials, or anything you'd otherwise paste into a `.env`.
+- **Env Vars**: encrypted environment variables, scoped `Global` (eligible for tasks executing as you) or `Session` (eligible only when selected under Session → Settings → Env Vars and the session is owned by the same execution user). Useful for `GITHUB_TOKEN`, `HUBSPOT_API_KEY`, vendor credentials, or anything you'd otherwise paste into a `.env`. **Repository variables** below the table are private to you and apply only on branches of the chosen repo (sessions, terminals, and environment commands), where they override a same-named variable. Use them when a value such as `DATABASE_URL` differs per repo. Agor's own clone and worktree setup still uses your Global `GITHUB_TOKEN`.
 - **Audio**: chime / notification preferences for attention pulse and session events.
 - **Agor API Tokens**: issue tokens for scripting Agor itself (CLI / external tools).
 

@@ -29,6 +29,8 @@ import {
   resolveIdentityAuthority,
   resolveUserEnvironment,
   type StoredEnvVar,
+  type StoredRepoEnvVars,
+  toRepoEnvVarsMetadata,
   validateEnvVar,
 } from '@agor/core/config';
 import {
@@ -50,6 +52,8 @@ import {
   isPostgresDatabaseHandle,
   jsonExtract,
   jsonSetString,
+  RepoRepository,
+  runWithTenantDatabaseScope,
   runWithTenantDatabaseTransaction,
   select,
   sessionEnvSelections,
@@ -85,6 +89,7 @@ import type {
   InternalUser,
   Paginated,
   Params,
+  RepoID,
   StoredAgenticTools,
   User,
   UserAvatarSettings,
@@ -450,6 +455,8 @@ interface UpdateUserData {
   // Per-var scope updates (v0.5: 'global' | 'session'). Applied after env_vars
   // changes in the same PATCH. Scope for a var that doesn't exist is a no-op.
   env_var_scopes?: Record<string, EnvVarScope>;
+  // Per-repo private env vars: { [repoId]: { NAME: "value" | null } }.
+  repo_env_vars?: Record<RepoID, Record<string, string | null>>;
   // Default agentic tool configurations
   primary_agentic_tool?: AgenticToolName;
   default_agentic_config?: import('@agor/core/types').DefaultAgenticConfig;
@@ -484,6 +491,31 @@ const TRUSTED_USER_MUTATION_FIELDS: Readonly<
   'env-vars-widget': new Set(['env_vars', 'env_var_scopes']),
   'claude-auth': new Set(['agentic_tools', 'agentic_auth_methods', 'agentic_credential_sources']),
 };
+
+/** Reject env var names and values that cannot be stored or would break managed Git. */
+function assertWritableUserEnvVar(key: string, value: string | null | undefined): void {
+  if (!isEnvVarAllowed(key)) {
+    const reason = getEnvVarBlockReason(key);
+    throw new Error(`Cannot set environment variable "${key}": ${reason}`);
+  }
+  if (value === null || value === undefined) return;
+
+  // Managed Git consumes these values through its bounded transport DTO
+  // and accepts only the `isLikelyGitToken` shape before constructing an
+  // authorization header. Reject unusable values at ingest so the saved
+  // settings contract and the transport boundary stay aligned.
+  if ((key === 'GITHUB_TOKEN' || key === 'GH_TOKEN') && value && !isLikelyGitToken(value)) {
+    throw new Error(
+      `Invalid ${key}: must match [A-Za-z0-9_-]{20,255}. ` +
+        `GitHub / GitLab tokens should not contain spaces, newlines, or special characters.`
+    );
+  }
+  const errors = validateEnvVar(key, value);
+  if (errors.length > 0) {
+    const message = errors.map((e) => e.message).join('; ');
+    throw new Error(`Invalid environment variable: ${message}`);
+  }
+}
 
 function canonicalizeRoleWrite(value: unknown): UserRole {
   const normalized = value === 'owner' ? ROLES.SUPERADMIN : value;
@@ -1139,6 +1171,7 @@ export class UsersService {
       data.agentic_credential_sources ||
       data.env_vars ||
       data.env_var_scopes ||
+      data.repo_env_vars ||
       data.primary_agentic_tool !== undefined ||
       data.default_agentic_config ||
       data.default_agentic_selection ||
@@ -1159,6 +1192,7 @@ export class UsersService {
         agentic_auth_methods?: AgenticAuthMethods;
         agentic_credential_sources?: AgenticCredentialSources;
         env_vars?: Record<string, string | StoredEnvVar>;
+        repo_env_vars?: StoredRepoEnvVars;
         primary_agentic_tool?: AgenticToolName;
         default_agentic_config?: import('@agor/core/types').DefaultAgenticConfig;
         default_agentic_selection?: import('@agor/core/types').UserAgenticDefaultSelections;
@@ -1358,24 +1392,7 @@ export class UsersService {
 
       if (data.env_vars) {
         for (const [key, value] of Object.entries(data.env_vars)) {
-          // Validate variable name
-          if (!isEnvVarAllowed(key)) {
-            const reason = getEnvVarBlockReason(key);
-            throw new Error(`Cannot set environment variable "${key}": ${reason}`);
-          }
-
-          // Managed Git consumes these values through its bounded transport DTO
-          // and accepts only the `isLikelyGitToken` shape before constructing an
-          // authorization header. Reject unusable values at ingest so the saved
-          // settings contract and the transport boundary stay aligned.
-          if ((key === 'GITHUB_TOKEN' || key === 'GH_TOKEN') && value) {
-            if (!isLikelyGitToken(value)) {
-              throw new Error(
-                `Invalid ${key}: must match [A-Za-z0-9_-]{20,255}. ` +
-                  `GitHub / GitLab tokens should not contain spaces, newlines, or special characters.`
-              );
-            }
-          }
+          assertWritableUserEnvVar(key, value);
 
           if (value === null || value === undefined) {
             // Clear variable
@@ -1383,13 +1400,6 @@ export class UsersService {
             selectionNamesToRemove.add(key);
             console.log(`🗑️  Cleared user env var: ${key}`);
           } else {
-            // Validate and encrypt
-            const errors = validateEnvVar(key, value);
-            if (errors.length > 0) {
-              const message = errors.map((e) => e.message).join('; ');
-              throw new Error(`Invalid environment variable: ${message}`);
-            }
-
             try {
               const prior = nextEnvVars[key];
               nextEnvVars[key] = {
@@ -1428,6 +1438,32 @@ export class UsersService {
             selectionNamesToRemove.add(key);
           }
           console.log(`🔧 Updated scope for env var ${key}: ${scope}`);
+        }
+      }
+
+      const nextRepoEnvVars: StoredRepoEnvVars = { ...currentData?.repo_env_vars };
+      if (data.repo_env_vars) {
+        const tenantId =
+          (params as AuthenticatedParams | undefined)?.tenant?.tenant_id ?? getCurrentTenantId();
+        for (const [repoId, patch] of Object.entries(data.repo_env_vars)) {
+          const repoVars = { ...nextRepoEnvVars[repoId] };
+          for (const [key, value] of Object.entries(patch ?? {})) {
+            assertWritableUserEnvVar(key, value);
+            if (value === null || value === undefined) {
+              delete repoVars[key];
+            } else {
+              repoVars[key] = { value_encrypted: encryptApiKey(value) };
+            }
+          }
+          if (Object.keys(repoVars).length === 0) {
+            delete nextRepoEnvVars[repoId];
+            continue;
+          }
+          const repo = await runWithTenantDatabaseScope(this.db, tenantId, (tenantDb) =>
+            new RepoRepository(tenantDb).findById(repoId)
+          );
+          if (!repo) throw new BadRequest(`Repository ${repoId} not found`);
+          nextRepoEnvVars[repoId] = repoVars;
         }
       }
 
@@ -1478,6 +1514,7 @@ export class UsersService {
             ? nextAgenticCredentialSources
             : undefined,
         env_vars: Object.keys(nextEnvVars).length > 0 ? nextEnvVars : undefined,
+        repo_env_vars: Object.keys(nextRepoEnvVars).length > 0 ? nextRepoEnvVars : undefined,
         primary_agentic_tool: data.primary_agentic_tool ?? current.primary_agentic_tool,
         default_agentic_config: nextDefaultAgenticConfig,
         default_agentic_selection: nextDefaultAgenticSelection,
@@ -1998,6 +2035,7 @@ export class UsersService {
       agentic_auth_methods?: AgenticAuthMethods;
       agentic_credential_sources?: AgenticCredentialSources;
       env_vars?: Record<string, string | StoredEnvVar>; // Encrypted env vars (legacy + v0.5 shape)
+      repo_env_vars?: StoredRepoEnvVars;
       primary_agentic_tool?: AgenticToolName;
       primary_teammate_id?: BranchID;
       default_agentic_config?: import('@agor/core/types').DefaultAgenticConfig;
@@ -2046,6 +2084,7 @@ export class UsersService {
           : undefined,
       // Return env var metadata (presence + scope), NOT actual values
       env_vars: envVarMetadata,
+      repo_env_vars: toRepoEnvVarsMetadata(data.repo_env_vars),
       // Return default agentic config
       primary_agentic_tool: isAgenticToolName(data.primary_agentic_tool)
         ? data.primary_agentic_tool
@@ -2107,6 +2146,7 @@ class UsersServiceWithAuth extends UsersService {
       preferences?: Record<string, unknown>;
       agentic_tools?: StoredAgenticTools;
       env_vars?: Record<string, string | StoredEnvVar>;
+      repo_env_vars?: StoredRepoEnvVars;
     };
 
     const normalizedEnvVars = normalizeStoredEnvMap(data.env_vars);
@@ -2141,6 +2181,7 @@ class UsersServiceWithAuth extends UsersService {
       updated_at: row.updated_at ?? undefined,
       agentic_tools: toAgenticToolsStatus(data.agentic_tools),
       env_vars: envVarMetadata,
+      repo_env_vars: toRepoEnvVarsMetadata(data.repo_env_vars),
     };
   }
 }

@@ -13,12 +13,13 @@ import {
   generateId,
   initializeDatabase,
   isPostgresDatabase,
+  RepoRepository,
   runWithTenantDatabaseScope,
   sql,
   type TenantScopeAwareDatabase,
   UsersRepository,
 } from '@agor/core/db';
-import type { AuthenticatedParams, Params, User, UserID, UserRole } from '@agor/core/types';
+import type { AuthenticatedParams, Params, User, UserID, UserRole, UUID } from '@agor/core/types';
 import jwt from 'jsonwebtoken';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createRefreshTokenService } from '../auth/refresh-token-service.js';
@@ -493,6 +494,46 @@ describe.skipIf(!postgresUrl || !usesPostgresSchema)(
         await expect(
           memberships.create({ group_id: group.group_id, user_id: member.user_id }, adminParams)
         ).resolves.toMatchObject({ user_id: member.user_id });
+      });
+    });
+
+    it('rejects per-repo env vars that target another tenant’s repo', async () => {
+      const tenantA = `users-repo-env-a-${generateId()}`;
+      const tenantB = `users-repo-env-b-${generateId()}`;
+      const memberA = await seed(tenantA, 'member', 'repo-env-a');
+      const seedRepo = (tenantId: string) =>
+        runWithTenantDatabaseScope(db, tenantId, (scoped) =>
+          new RepoRepository(scoped).create({
+            repo_id: generateId() as UUID,
+            slug: `repo-env-${generateId()}`,
+            name: 'Repo env',
+            repo_type: 'remote',
+            remote_url: 'https://github.com/test/repo.git',
+            local_path: `/tmp/${generateId()}`,
+            default_branch: 'main',
+          })
+        );
+      const repoA = await seedRepo(tenantA);
+      const repoB = await seedRepo(tenantB);
+      const service = new UsersService(db);
+
+      await runWithTenantDatabaseScope(db, tenantA, async () => {
+        await expect(
+          service.patch(
+            memberA.user_id as UserID,
+            { repo_env_vars: { [repoB.repo_id]: { CROSS_TENANT: 'value' } } },
+            params(memberA, tenantA)
+          )
+        ).rejects.toMatchObject({ code: 400 });
+        await expect(
+          service.patch(
+            memberA.user_id as UserID,
+            { repo_env_vars: { [repoA.repo_id]: { SAME_TENANT: 'value' } } },
+            params(memberA, tenantA)
+          )
+        ).resolves.toMatchObject({
+          repo_env_vars: { [repoA.repo_id]: { SAME_TENANT: { set: true } } },
+        });
       });
     });
   }

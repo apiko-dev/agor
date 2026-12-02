@@ -12,6 +12,7 @@ import type {
   EnvVarScope,
   Group,
   GroupMembership,
+  RepoEnvVarMetadata,
   TenantAgenticToolName,
   UpdateUserInput,
   User,
@@ -99,6 +100,7 @@ import { ActionErrorNotice } from '../CompactNotice';
 import { EnvVarEditor } from '../EnvVarEditor';
 import { HighlightMatch } from '../HighlightMatch';
 import { SessionMcpServersField } from '../MCPServerSelect';
+import { RepoEnvVarEditor, repoEnvVarRowKey } from '../RepoEnvVarEditor';
 import { ToolIcon } from '../ToolIcon';
 import { ToolBetaBadge } from '../ToolIcon/ToolBetaBadge';
 import { UserIdentityAvatar } from '../UserIdentityAvatar';
@@ -467,6 +469,17 @@ const UserSettingsModalForIdentity: React.FC<UserSettingsModalProps> = ({
   // Environment variable management state (scope-aware, v0.5 env-var-access)
   const [userEnvVars, setUserEnvVars] = useState<Record<string, EnvVarMetadata>>({});
   const [savingEnvVars, setSavingEnvVars] = useState<Record<string, boolean>>({});
+  const [userRepoEnvVars, setUserRepoEnvVars] = useState<
+    Record<string, Record<string, RepoEnvVarMetadata>>
+  >({});
+  const repoById = useAgorStore((state) => state.repoById);
+  const repoEnvVarRepoOptions = useMemo(
+    () =>
+      [...repoById.values()]
+        .map((repo) => ({ repoId: repo.repo_id, label: repo.name || repo.slug }))
+        .sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: 'base' })),
+    [repoById]
+  );
   const [availableGroups, setAvailableGroups] = useState<Group[]>([]);
   const [userGroupIds, setUserGroupIds] = useState<string[]>([]);
   const [loadingGroups, setLoadingGroups] = useState(false);
@@ -719,6 +732,7 @@ const UserSettingsModalForIdentity: React.FC<UserSettingsModalProps> = ({
     } else {
       setUserEnvVars({});
     }
+    setUserRepoEnvVars(user?.repo_env_vars ?? {});
   }, [open, user]);
 
   const inlineSavePending =
@@ -1127,6 +1141,32 @@ const UserSettingsModalForIdentity: React.FC<UserSettingsModalProps> = ({
       throw err;
     } finally {
       if (operation.isCurrent()) setSavingEnvVars((prev) => ({ ...prev, [key]: false }));
+    }
+  };
+
+  const updateRepoEnvVar = async (repoId: string, key: string, value: string | null) => {
+    const operation = operationGuard.begin();
+    if (!user || !operation.isCurrent()) return;
+    const rowKey = repoEnvVarRowKey(repoId, key);
+    try {
+      setSavingEnvVars((prev) => ({ ...prev, [rowKey]: true }));
+      await onUpdate?.(
+        user.user_id,
+        { repo_env_vars: { [repoId]: { [key]: value } } },
+        operation.isCurrent,
+        { errorShownInline: true }
+      );
+      if (!operation.isCurrent()) return;
+      setUserRepoEnvVars((prev) => {
+        const repoVars = { ...prev[repoId] };
+        if (value === null) delete repoVars[key];
+        else repoVars[key] = { set: true };
+        const next = { ...prev, [repoId]: repoVars };
+        if (Object.keys(repoVars).length === 0) delete next[repoId];
+        return next;
+      });
+    } finally {
+      if (operation.isCurrent()) setSavingEnvVars((prev) => ({ ...prev, [rowKey]: false }));
     }
   };
 
@@ -2043,6 +2083,18 @@ const UserSettingsModalForIdentity: React.FC<UserSettingsModalProps> = ({
         onSave={handleEnvVarSave}
         onScopeChange={handleEnvVarScopeChange}
         onDelete={handleEnvVarDelete}
+        loading={savingEnvVars}
+      />
+      <Typography.Title level={5} style={{ marginTop: 24 }}>
+        Repository variables
+      </Typography.Title>
+      <RepoEnvVarEditor
+        identityKey={callerIdentityKey}
+        operationScope={operationScope}
+        repoEnvVars={userRepoEnvVars}
+        repos={repoEnvVarRepoOptions}
+        onSave={(repoId, key, value) => updateRepoEnvVar(repoId, key, value)}
+        onDelete={(repoId, key) => updateRepoEnvVar(repoId, key, null)}
         loading={savingEnvVars}
       />
     </>

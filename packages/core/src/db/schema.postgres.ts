@@ -1303,6 +1303,8 @@ export const users = pgTable(
               extra_config?: Record<string, unknown> | null;
             }
         >;
+        // A user's private per-repo env vars: `{ [repoId]: { NAME: { value_encrypted } } }`.
+        repo_env_vars?: Record<string, Record<string, { value_encrypted: string }>>;
         // Default agentic tool configuration (prepopulates session creation forms)
         default_agentic_config?: {
           'claude-code'?: {

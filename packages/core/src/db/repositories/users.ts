@@ -18,7 +18,11 @@ import type {
 } from '@agor/core/types';
 import { toAgenticToolsStatus } from '@agor/core/types';
 import { eq, like, sql } from 'drizzle-orm';
-import { normalizeStoredEnvMap, type RawStoredEnvVar } from '../../config/env-vars';
+import {
+  normalizeStoredEnvMap,
+  type RawStoredEnvVar,
+  toRepoEnvVarsMetadata,
+} from '../../config/env-vars';
 import { generateId, shortId } from '../../lib/ids';
 import { isValidExecutionHomeKey } from '../../types/user';
 import type { Database } from '../client';
@@ -260,6 +264,7 @@ export class UsersRepository
         }
         return out;
       })(),
+      repo_env_vars: toRepoEnvVarsMetadata(row.data.repo_env_vars),
       default_agentic_config: row.data.default_agentic_config as User['default_agentic_config'],
       primary_agentic_tool: row.data.primary_agentic_tool,
       primary_teammate_id: row.data.primary_teammate_id,

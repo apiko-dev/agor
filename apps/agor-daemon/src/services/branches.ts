@@ -826,7 +826,15 @@ export class BranchesService extends DrizzleService<Branch, Partial<Branch>, Bra
         }
       }
 
-      const env = await createUserProcessEnvironment(executionUserId, this.db);
+      const env = await createUserProcessEnvironment(
+        executionUserId,
+        this.db,
+        undefined,
+        undefined,
+        {
+          repoId: branch.repo_id,
+        }
+      );
       return { delegatedHomeKey, env, executionUserId, branchFsAccess, sandboxMounts };
     });
   }

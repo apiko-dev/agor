@@ -1,6 +1,6 @@
 import type { CodexApprovalPolicy, CodexNetworkAccess, CodexSandboxMode } from './agentic-tool';
 import { type AgenticToolName, DEFAULT_AGENTIC_TOOL_NAME, isAgenticToolName } from './agentic-tool';
-import type { BranchID, UserID } from './id';
+import type { BranchID, RepoID, UserID } from './id';
 import type { EffortLevel, PermissionMode } from './session';
 
 /** Canonical syntax for the transitional delegated execution-home key. */
@@ -580,6 +580,12 @@ export interface User extends BaseUserFields {
   // scope values are 'global' and 'session'; other values are reserved for v1 and
   // tolerated on read but not yet exposed by the UI.
   env_vars?: Record<string, EnvVarMetadata>;
+  /**
+   * Names of the user's private per-repo env vars, keyed by repo id (never
+   * values). They apply only on branches of that repo and override
+   * same-named `env_vars` there.
+   */
+  repo_env_vars?: Record<RepoID, Record<string, RepoEnvVarMetadata>>;
   // Default agentic tool configuration (prepopulates session creation forms)
   /** Agentic coding tool preselected for new sessions. */
   primary_agentic_tool?: AgenticToolName;
@@ -667,6 +673,11 @@ export interface EnvVarMetadata {
   scope: EnvVarScope;
   /** Reserved for v1 scopes (repo id, mcp server id, etc.). Always null in v0.5. */
   resource_id?: string | null;
+}
+
+/** Public metadata for a per-repo env var (presence only, no secret value). */
+export interface RepoEnvVarMetadata {
+  set: true;
 }
 
 /**
@@ -763,6 +774,11 @@ export interface UpdateUserInput extends Partial<BaseUserFields> {
    * Setting the scope for a variable that doesn't exist is a no-op.
    */
   env_var_scopes?: Record<string, EnvVarScope>;
+  /**
+   * Per-repo env var patch: `{ [repoId]: { NAME: "value" | null } }`.
+   * Plaintext is encrypted before storage; `null` clears the variable.
+   */
+  repo_env_vars?: Record<RepoID, Record<string, string | null>>;
   // Default agentic tool configuration
   /** Agentic coding tool preselected for new sessions. */
   primary_agentic_tool?: AgenticToolName;

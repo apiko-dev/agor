@@ -588,7 +588,7 @@ export function mcpOAuthGrantIdentity(
 export async function resolveMCPEgressEnvironment(
   tenantDb: TenantScopedDatabase,
   userId: string,
-  session: Pick<Session, 'session_id' | 'custom_context'>
+  session: Pick<Session, 'session_id' | 'custom_context' | 'branch_id'>
 ): Promise<Record<string, string>> {
   const { createUserProcessEnvironment } = await import('@agor/core/config');
   const gatewaySource = (session.custom_context as Record<string, unknown> | undefined)
@@ -624,13 +624,13 @@ export async function resolveMCPEgressEnvironment(
       ];
     }
   }
-  return createUserProcessEnvironment(
-    userId as UserID,
-    tenantDb,
-    undefined,
-    gatewayEnv,
-    session.session_id as SessionID
-  );
+  const branch = session.branch_id
+    ? await new BranchRepository(tenantDb).findById(session.branch_id)
+    : null;
+  return createUserProcessEnvironment(userId as UserID, tenantDb, undefined, gatewayEnv, {
+    sessionId: session.session_id as SessionID,
+    repoId: branch?.repo_id,
+  });
 }
 
 export class MCPEgressGateway {
