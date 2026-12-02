@@ -18,7 +18,11 @@ import type {
 } from '@agor/core/types';
 import { toAgenticToolsStatus } from '@agor/core/types';
 import { eq, like, sql } from 'drizzle-orm';
-import { normalizeStoredEnvMap, type RawStoredEnvVar } from '../../config/env-vars';
+import {
+  normalizeStoredEnvMap,
+  type RawStoredEnvVar,
+  toRepoEnvVarsMetadata,
+} from '../../config/env-vars';
 import { generateId, shortId } from '../../lib/ids';
 import { isValidExecutionHomeKey } from '../../types/user';
 import type { Database } from '../client';
@@ -260,6 +264,7 @@ export class UsersRepository
         }
         return out;
       })(),
+      repo_env_vars: toRepoEnvVarsMetadata(row.data.repo_env_vars),
       default_agentic_config: row.data.default_agentic_config as User['default_agentic_config'],
       primary_agentic_tool: row.data.primary_agentic_tool,
       primary_teammate_id: row.data.primary_teammate_id,
@@ -565,6 +570,37 @@ export class UsersRepository
     }
 
     return this.rowToUser(row as UserRow);
+  }
+
+  /**
+   * Drop every user's private vars for a repo that is being deleted. Tenant
+   * scoping comes from the caller's unit of work, so only that tenant's users
+   * are touched. Returns the number of users changed.
+   */
+  async removeRepoEnvVars(repoId: string): Promise<number> {
+    const candidates = await select(this.db, { user_id: users.user_id, data: users.data })
+      .from(users)
+      .all();
+    let changed = 0;
+    for (const candidate of candidates as Array<Pick<UserRow, 'user_id' | 'data'>>) {
+      if (!candidate.data?.repo_env_vars?.[repoId]) continue;
+      const where = eq(users.user_id, candidate.user_id);
+      await lockRowForUpdate(this.db, this.db, users, where);
+      const row = (await select(this.db, { data: users.data }).from(users).where(where).one()) as
+        | Pick<UserRow, 'data'>
+        | undefined;
+      const repoEnvVars = row?.data?.repo_env_vars;
+      if (!row || !repoEnvVars?.[repoId]) continue;
+      const { [repoId]: _removed, ...rest } = repoEnvVars;
+      const nextData: UserRow['data'] = { ...row.data, repo_env_vars: rest };
+      if (Object.keys(rest).length === 0) delete nextData.repo_env_vars;
+      await update(this.db, users)
+        .set({ data: nextData, updated_at: new Date() })
+        .where(where)
+        .run();
+      changed++;
+    }
+    return changed;
   }
 
   /**

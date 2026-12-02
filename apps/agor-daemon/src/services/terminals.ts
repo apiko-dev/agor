@@ -478,7 +478,15 @@ export class TerminalsService {
         mode: (config.execution?.unix_user_mode ?? 'simple') as UnixUserMode,
         executionHomeKey: user.unix_username ?? null,
       });
-      const executorEnv = await createUserProcessEnvironment(userId, tenantDb);
+      const executorEnv = await createUserProcessEnvironment(
+        userId,
+        tenantDb,
+        undefined,
+        undefined,
+        {
+          repoId: branch.repo_id,
+        }
+      );
 
       const sandboxCfg = config.execution?.sandbox;
       const sandboxWorktreesRoot =

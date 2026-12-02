@@ -9,7 +9,7 @@
  *   - treats legacy plain-string entries as global-scope
  */
 
-import type { BranchID, Session, SessionID, UserID, UUID } from '@agor/core/types';
+import type { BranchID, RepoID, Session, SessionID, UserID, UUID } from '@agor/core/types';
 import { SessionStatus } from '@agor/core/types';
 import { eq } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -671,5 +671,94 @@ describe('createUserProcessEnvironment — managed agentic tool runtime', () => 
     } finally {
       delete process.env.AGOR_MASTER_SECRET;
     }
+  });
+});
+
+describe('resolveUserEnvironment — per-repo vars', () => {
+  const REPO_A = '0190a000-0000-7000-8000-00000000000a' as RepoID;
+  const REPO_B = '0190a000-0000-7000-8000-00000000000b' as RepoID;
+
+  beforeAll(() => {
+    process.env.AGOR_MASTER_SECRET ??= 'test-master-secret-env-resolver';
+  });
+
+  async function createUserWithRepoEnv(db: any): Promise<UserID> {
+    const userId = await createUserWithEnv(db, {
+      DATABASE_URL: encEntry('postgres://global', 'global'),
+      SHARED_NAME: encEntry('global-only', 'global'),
+    });
+    const row = await select(db).from(users).where(eq(users.user_id, userId)).one();
+    await update(db, users)
+      .set({
+        data: {
+          ...(row?.data as Record<string, unknown>),
+          repo_env_vars: {
+            [REPO_A]: {
+              DATABASE_URL: { value_encrypted: encryptApiKey('postgres://repo-a') },
+              REPO_A_ONLY: { value_encrypted: encryptApiKey('a-secret') },
+            },
+            [REPO_B]: { DATABASE_URL: { value_encrypted: encryptApiKey('postgres://repo-b') } },
+          },
+        } as never,
+      })
+      .where(eq(users.user_id, userId))
+      .run();
+    return userId;
+  }
+
+  dbTest('omitting repoId excludes every repo var', async ({ db }) => {
+    const userId = await createUserWithRepoEnv(db);
+    const env = await resolveUserEnvironment(userId, db);
+    expect(env.DATABASE_URL).toBe('postgres://global');
+    expect(env.REPO_A_ONLY).toBeUndefined();
+  });
+
+  dbTest('the matching repo overrides same-named vars and adds its own', async ({ db }) => {
+    const userId = await createUserWithRepoEnv(db);
+    const env = await resolveUserEnvironment(userId, db, { repoId: REPO_A });
+    expect(env.DATABASE_URL).toBe('postgres://repo-a');
+    expect(env.REPO_A_ONLY).toBe('a-secret');
+    expect(env.SHARED_NAME).toBe('global-only');
+  });
+
+  dbTest('another repo never sees a different repo’s vars', async ({ db }) => {
+    const userId = await createUserWithRepoEnv(db);
+    const env = await resolveUserEnvironment(userId, db, { repoId: REPO_B });
+    expect(env.DATABASE_URL).toBe('postgres://repo-b');
+    expect(env.REPO_A_ONLY).toBeUndefined();
+  });
+
+  dbTest('tool credentials still win over a same-named repo var', async ({ db }) => {
+    const userId = await createUserWithRepoEnv(db);
+    const row = await select(db).from(users).where(eq(users.user_id, userId)).one();
+    const data = row?.data as { repo_env_vars: Record<string, Record<string, unknown>> };
+    data.repo_env_vars[REPO_A].ANTHROPIC_API_KEY = {
+      value_encrypted: encryptApiKey('repo-anthropic'),
+    };
+    await update(db, users)
+      .set({ data: data as never })
+      .where(eq(users.user_id, userId))
+      .run();
+    await new UsersRepository(db).setToolConfigField(
+      userId,
+      'claude-code',
+      'ANTHROPIC_API_KEY',
+      'tool-anthropic'
+    );
+
+    const env = await resolveUserEnvironment(userId, db, {
+      repoId: REPO_A,
+      tool: 'claude-code',
+    });
+    expect(env.ANTHROPIC_API_KEY).toBe('tool-anthropic');
+  });
+
+  dbTest('createUserProcessEnvironment threads repoId to the user layer', async ({ db }) => {
+    const userId = await createUserWithRepoEnv(db);
+    const env = await createUserProcessEnvironment(userId, db, undefined, undefined, {
+      repoId: REPO_A,
+    });
+    expect(env.DATABASE_URL).toBe('postgres://repo-a');
+    expect(env.AGOR_USER_ENV_KEYS?.split(',')).toContain('REPO_A_ONLY');
   });
 });

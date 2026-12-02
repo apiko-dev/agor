@@ -749,7 +749,7 @@ describe('UserSettingsModal', { timeout: 60_000 }, () => {
       target: { value: 'ALPHA_TOKEN' },
     });
     fireEvent.change(screen.getByPlaceholderText('Value'), { target: { value: 'secret' } });
-    fireEvent.click(screen.getByRole('button', { name: /add/i }));
+    fireEvent.click(screen.getByRole('button', { name: /add$/i }));
 
     await waitFor(() => {
       expect(updateSpy).toHaveBeenCalledWith('user-1', {
@@ -760,6 +760,40 @@ describe('UserSettingsModal', { timeout: 60_000 }, () => {
 
     expect(screen.getByRole('heading', { name: 'Environment variables' })).toBeInTheDocument();
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('lists per-repo env vars by repository and clears one through repo_env_vars', async () => {
+    const repoId = '0190a000-0000-7000-8000-0000000000aa';
+    agorStore.setState({
+      repoById: new Map([[repoId, { repo_id: repoId, name: 'web-app', slug: 'acme/web-app' }]]),
+    } as never);
+    const updateSpy = vi.fn();
+    const user = makeUser({ repo_env_vars: { [repoId]: { DATABASE_URL: { set: true } } } });
+    renderWithApp(
+      <UserSettingsModal
+        open
+        onClose={vi.fn()}
+        user={user}
+        currentUser={user}
+        client={null as AgorClient | null}
+        onUpdate={updateSpy}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('menuitem', { name: /environment variables/i }));
+    await screen.findByRole('heading', { name: 'Environment variables' });
+    expect(screen.getByText('web-app')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete DATABASE_URL for web-app' }));
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenCalledWith(
+        'user-1',
+        { repo_env_vars: { [repoId]: { DATABASE_URL: null } } },
+        expect.any(Function),
+        { errorShownInline: true }
+      );
+    }, ASYNC);
+    agorStore.getState().reset();
   });
 
   it('shows the target-user identity and admin-only access when an admin edits another user', async () => {

@@ -145,6 +145,7 @@ import type {
   MessageSource,
   Params,
   PromptOrigin,
+  RepoID,
   SessionID,
   UserID,
   UUID,
@@ -1475,6 +1476,7 @@ export function createExecuteHandler(
     let sandboxBaseRepoPath: string | undefined;
     // Per-branch SDK home intent read from the branch record (design §9.2/§8B.3).
     let branchSdkHomeIntent: 'per_branch' | null = null;
+    let sessionRepoId: RepoID | undefined;
     const sandboxWorktreesRoot =
       sandboxCfg?.enabled === true
         ? resolveSandboxStoragePaths(config, tenantId).worktreesRoot
@@ -1503,6 +1505,7 @@ export function createExecuteHandler(
           path: assertManagedBranchPath(branch.path, tenantId),
           baseRepoPath,
           sdkHome: branch.sdk_home ?? null,
+          repoId: branch.repo_id,
         };
       });
       if (!branchMounts)
@@ -1510,6 +1513,7 @@ export function createExecuteHandler(
       cwd = branchMounts.path;
       sandboxBaseRepoPath = branchMounts.baseRepoPath;
       branchSdkHomeIntent = branchMounts.sdkHome;
+      sessionRepoId = branchMounts.repoId;
       // The sandbox mounts no branch for 'none' and delegated launchers must not either, so fail fast with a clear message.
       const mountsByBranchAccess =
         sandboxCfg?.enabled === true || config.execution?.unix_user_mode === 'delegated';
@@ -1719,13 +1723,10 @@ export function createExecuteHandler(
 
       // Provider connections are resolved once by the executor through the
       // task-scoped daemon API. Generic process environment never carries them.
-      return createUserProcessEnvironment(
-        userId,
-        tenantDb,
-        undefined,
-        gatewayEnv,
-        sessionId as SessionID
-      );
+      return createUserProcessEnvironment(userId, tenantDb, undefined, gatewayEnv, {
+        sessionId: sessionId as SessionID,
+        repoId: sessionRepoId,
+      });
     });
 
     // Validate required user environment variables

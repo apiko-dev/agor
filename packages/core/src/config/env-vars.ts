@@ -12,7 +12,8 @@
  * so future scope values can ship without a schema migration.
  */
 
-import type { EnvVarScope } from '../types/user';
+import type { RepoID } from '../types/id';
+import type { EnvVarScope, RepoEnvVarMetadata } from '../types/user';
 
 /** Persisted shape inside `users.data.env_vars`. */
 export interface StoredEnvVar {
@@ -21,6 +22,19 @@ export interface StoredEnvVar {
   resource_id?: string | null;
   extra_config?: Record<string, unknown> | null;
 }
+
+/**
+ * Encrypted values keyed by env var name, for layers that are bound to one
+ * resource and therefore carry no scope of their own.
+ */
+export type StoredEnvValueMap = Record<string, { value_encrypted: string }>;
+
+/**
+ * Persisted shape inside `users.data.repo_env_vars`: a user's private values
+ * per repo. Applied only to processes that run on a branch of that repo, where
+ * they override the user's same-named global/session vars.
+ */
+export type StoredRepoEnvVars = Record<string, StoredEnvValueMap>;
 
 /** Raw shape as it may appear on disk (for backward compatibility). */
 export type RawStoredEnvVar = string | StoredEnvVar;
@@ -85,4 +99,17 @@ export function normalizeStoredEnvMap(
     }
   }
   return out;
+}
+
+/** Public view of `users.data.repo_env_vars`: names per repo, never values. */
+export function toRepoEnvVarsMetadata(
+  raw: StoredRepoEnvVars | undefined
+): Record<RepoID, Record<string, RepoEnvVarMetadata>> | undefined {
+  const out: Record<RepoID, Record<string, RepoEnvVarMetadata>> = {};
+  for (const [repoId, vars] of Object.entries(raw ?? {})) {
+    const names = Object.keys(vars ?? {});
+    if (names.length > 0)
+      out[repoId as RepoID] = Object.fromEntries(names.map((n) => [n, { set: true }]));
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
 }
