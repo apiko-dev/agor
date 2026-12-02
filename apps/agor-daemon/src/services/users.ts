@@ -1447,23 +1447,25 @@ export class UsersService {
           (params as AuthenticatedParams | undefined)?.tenant?.tenant_id ?? getCurrentTenantId();
         for (const [repoId, patch] of Object.entries(data.repo_env_vars)) {
           const repoVars = { ...nextRepoEnvVars[repoId] };
+          let setsValue = false;
           for (const [key, value] of Object.entries(patch ?? {})) {
             assertWritableUserEnvVar(key, value);
             if (value === null || value === undefined) {
               delete repoVars[key];
             } else {
               repoVars[key] = { value_encrypted: encryptApiKey(value) };
+              setsValue = true;
             }
           }
-          if (Object.keys(repoVars).length === 0) {
-            delete nextRepoEnvVars[repoId];
-            continue;
+          // Deletes skip the repo check so vars left from a deleted repo stay removable.
+          if (setsValue) {
+            const repo = await runWithTenantDatabaseScope(this.db, tenantId, (tenantDb) =>
+              new RepoRepository(tenantDb).findById(repoId)
+            );
+            if (!repo) throw new BadRequest(`Repository ${repoId} not found`);
           }
-          const repo = await runWithTenantDatabaseScope(this.db, tenantId, (tenantDb) =>
-            new RepoRepository(tenantDb).findById(repoId)
-          );
-          if (!repo) throw new BadRequest(`Repository ${repoId} not found`);
-          nextRepoEnvVars[repoId] = repoVars;
+          if (Object.keys(repoVars).length === 0) delete nextRepoEnvVars[repoId];
+          else nextRepoEnvVars[repoId] = repoVars;
         }
       }
 

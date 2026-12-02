@@ -6,11 +6,12 @@ import {
   runWithTenantDatabaseScope,
 } from '@agor/core/db';
 import type { Application } from '@agor/core/feathers';
-import type { BranchID, RepoSlug, UUID } from '@agor/core/types';
+import type { BranchID, RepoSlug, UserID, UUID } from '@agor/core/types';
 import { vi } from 'vitest';
 import { ownedDbTest as dbTest } from '../../../../packages/core/src/db/test-helpers';
 import { BranchesService } from './branches';
 import { ReposService } from './repos';
+import { UsersService } from './users';
 
 dbTest(
   'rejects repository deletion before touching remaining branches and emits no tombstones',
@@ -127,3 +128,58 @@ dbTest(
     expect(await repoRepository.findById(repo.repo_id)).toBeNull();
   }
 );
+
+dbTest('removing a repository drops every user’s private vars for it', async ({ db }) => {
+  const repoRepository = new RepoRepository(db);
+  const makeRepo = (slug: string) =>
+    repoRepository.create({
+      repo_id: generateId() as UUID,
+      slug: slug as RepoSlug,
+      name: slug,
+      repo_type: 'remote',
+      remote_url: `https://github.com/acme/${slug}.git`,
+      local_path: `/tmp/${slug}`,
+      default_branch: 'main',
+    });
+  const removedRepo = await makeRepo('repo-env-removed');
+  const keptRepo = await makeRepo('repo-env-kept');
+  const users = new UsersService(db);
+  const userIds: UserID[] = [];
+  for (const name of ['first', 'second']) {
+    const user = await users.create({
+      email: `repo-env-${name}-${generateId()}@test.local`,
+      password: 'test-password-1234',
+    });
+    await users.patch(user.user_id, {
+      repo_env_vars: {
+        [removedRepo.repo_id]: { DATABASE_URL: `postgres://${name}` },
+        [keptRepo.repo_id]: { DATABASE_URL: `postgres://${name}-kept` },
+      },
+    });
+    userIds.push(user.user_id);
+  }
+
+  const app = {
+    get: vi.fn(() => ({})),
+    service: vi.fn((path: string) => {
+      if (path === 'branches') return {};
+      throw new Error(`Unexpected service: ${path}`);
+    }),
+  } as unknown as Application;
+  const serviceDb = createTenantScopedDatabaseProxy(db);
+  const reposService = new ReposService(serviceDb, app);
+  reposService.emit = vi.fn();
+  await runWithTenantDatabaseScope(serviceDb, 'tenant-a', () =>
+    reposService.remove(removedRepo.repo_id, {
+      provider: 'rest',
+      user: { user_id: 'caller', role: 'admin' },
+      tenant: { tenant_id: 'tenant-a', source: 'explicit' },
+    } as never)
+  );
+
+  for (const userId of userIds) {
+    expect((await users.get(userId)).repo_env_vars).toEqual({
+      [keptRepo.repo_id]: { DATABASE_URL: { set: true } },
+    });
+  }
+});

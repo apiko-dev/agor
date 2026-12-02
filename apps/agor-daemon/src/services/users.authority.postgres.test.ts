@@ -535,6 +535,16 @@ describe.skipIf(!postgresUrl || !usesPostgresSchema)(
           repo_env_vars: { [repoA.repo_id]: { SAME_TENANT: { set: true } } },
         });
       });
+
+      // Repo cleanup runs in the deleting tenant's scope and cannot reach tenant A.
+      const removed = await runWithTenantDatabaseScope(db, tenantB, (scoped) =>
+        new UsersRepository(scoped).removeRepoEnvVars(repoA.repo_id)
+      );
+      expect(removed).toBe(0);
+      const kept = await runWithTenantDatabaseScope(db, tenantA, (scoped) =>
+        new UsersRepository(scoped).findById(memberA.user_id)
+      );
+      expect(kept?.repo_env_vars).toEqual({ [repoA.repo_id]: { SAME_TENANT: { set: true } } });
     });
   }
 );

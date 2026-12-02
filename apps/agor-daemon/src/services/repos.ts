@@ -38,6 +38,7 @@ import {
   runWithTenantDatabaseTransaction,
   shortId,
   type TenantScopeAwareDatabase,
+  UsersRepository,
 } from '@agor/core/db';
 import { autoAssignBranchUniqueId } from '@agor/core/environment/variable-resolver';
 import {
@@ -1968,6 +1969,8 @@ export class ReposService extends DrizzleService<Repo, Partial<Repo>, RepoParams
         await branchesService.removeMetadataWithRealtime(branch.branch_id, params);
         console.log(`🗑️  Deleted branch from database: ${branch.name}`);
       }
+
+      await new UsersRepository(this.db).removeRepoEnvVars(lockedRepo.repo_id);
 
       // The native transaction covers every branch row plus the repository.
       // Tombstones queued above drain once, only after this final delete commits.

@@ -89,6 +89,20 @@ describe('UsersService per-repo env vars', () => {
     expect((await service.get(userId)).repo_env_vars).toBeUndefined();
   });
 
+  dbTest('vars left from a deleted repo can still be deleted one by one', async ({ db }) => {
+    const service = new UsersService(db);
+    const userId = await makeUser(service);
+    const repoId = await makeRepo(db);
+    await service.patch(userId, { repo_env_vars: { [repoId]: { A: 'one', B: 'two' } } });
+    await new RepoRepository(db).delete(repoId);
+
+    const partial = await service.patch(userId, { repo_env_vars: { [repoId]: { A: null } } });
+    expect(partial.repo_env_vars).toEqual({ [repoId]: { B: { set: true } } });
+    await expect(
+      service.patch(userId, { repo_env_vars: { [repoId]: { B: 'new' } } })
+    ).rejects.toMatchObject({ code: 400 });
+  });
+
   dbTest('applies the same name and value rules as global vars', async ({ db }) => {
     const service = new UsersService(db);
     const userId = await makeUser(service);

@@ -573,6 +573,37 @@ export class UsersRepository
   }
 
   /**
+   * Drop every user's private vars for a repo that is being deleted. Tenant
+   * scoping comes from the caller's unit of work, so only that tenant's users
+   * are touched. Returns the number of users changed.
+   */
+  async removeRepoEnvVars(repoId: string): Promise<number> {
+    const candidates = await select(this.db, { user_id: users.user_id, data: users.data })
+      .from(users)
+      .all();
+    let changed = 0;
+    for (const candidate of candidates as Array<Pick<UserRow, 'user_id' | 'data'>>) {
+      if (!candidate.data?.repo_env_vars?.[repoId]) continue;
+      const where = eq(users.user_id, candidate.user_id);
+      await lockRowForUpdate(this.db, this.db, users, where);
+      const row = (await select(this.db, { data: users.data }).from(users).where(where).one()) as
+        | Pick<UserRow, 'data'>
+        | undefined;
+      const repoEnvVars = row?.data?.repo_env_vars;
+      if (!row || !repoEnvVars?.[repoId]) continue;
+      const { [repoId]: _removed, ...rest } = repoEnvVars;
+      const nextData: UserRow['data'] = { ...row.data, repo_env_vars: rest };
+      if (Object.keys(rest).length === 0) delete nextData.repo_env_vars;
+      await update(this.db, users)
+        .set({ data: nextData, updated_at: new Date() })
+        .where(where)
+        .run();
+      changed++;
+    }
+    return changed;
+  }
+
+  /**
    * Delete user by ID. The grant consenter FK retires shared MCP OAuth grants
    * alongside per-user grants. Do not acquire MCP config/grant locks here:
    * persistence locks the consenting user before the token row, while this
